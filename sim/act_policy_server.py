@@ -11,6 +11,9 @@ The sim decides how many of those actions to execute before asking again.
 --temporal_ensemble COEFF (ACT temporal ensembling, original ACT value 0.01): sets n_action_steps=1 and
 answers the `act` command with ONE ensembled action per call (policy.select_action); the sim must then
 query every step (rollout --policy_mode step).
+
+--plugin PKG: import a policy package first (e.g. aiku_hands.policies.act_grasp) and load the checkpoint with
+the class its config.json `type` names. Without it the server loads lerobot ACTPolicy exactly as before.
 """
 
 from __future__ import annotations
@@ -43,18 +46,23 @@ def pick_device(req: str) -> str:
 
 
 class ActServer:
-    def __init__(self, ckpt: Path, device: str, temporal_ensemble: float | None = None):
+    def __init__(self, ckpt: Path, device: str, temporal_ensemble: float | None = None,
+                 plugin: str | None = None):
         from lerobot import __version__ as lerobot_version
         from lerobot.configs.policies import PreTrainedConfig
         from lerobot.policies.act.modeling_act import ACTPolicy
-        from lerobot.policies.factory import make_pre_post_processors
+        from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 
+        if plugin:  # e.g. aiku_hands.policies.act_grasp: registers its config type before loading config.json
+            import importlib
+            importlib.import_module(plugin)
         cfg = PreTrainedConfig.from_pretrained(ckpt)
+        policy_cls = get_policy_class(cfg.type) if plugin else ACTPolicy
         cfg.device = device  # checkpoint was trained on mps; override for this host
         if temporal_ensemble is not None:  # must be set before the policy is built (creates the ensembler)
             cfg.temporal_ensemble_coeff = float(temporal_ensemble)
             cfg.n_action_steps = 1
-        self.policy = ACTPolicy.from_pretrained(ckpt, config=cfg).to(device).eval()
+        self.policy = policy_cls.from_pretrained(ckpt, config=cfg).to(device).eval()
         self.pre, self.post = make_pre_post_processors(
             policy_cfg=cfg, pretrained_path=str(ckpt),
             preprocessor_overrides={"device_processor": {"device": device}},
@@ -67,6 +75,7 @@ class ActServer:
             "image_keys": self.image_keys, "chunk_size": cfg.chunk_size, "n_action_steps": cfg.n_action_steps,
             "state_dim": cfg.input_features["observation.state"].shape[0],
             "temporal_ensemble": temporal_ensemble, "mode": "step" if temporal_ensemble is not None else "chunk",
+            "policy_type": cfg.type,
         }
 
     def reset(self) -> None:
@@ -109,10 +118,13 @@ def main() -> int:
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 only on a trusted network (Tailscale)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--temporal_ensemble", type=float, default=None, help="ACT temporal ensembling coeff (0.01)")
+    ap.add_argument("--plugin", default=None,
+                    help="policy package to import before loading, e.g. aiku_hands.policies.act_grasp "
+                         "(policy class then follows config.json 'type'; default: lerobot ACTPolicy)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    srv = ActServer(a.ckpt.expanduser(), pick_device(a.device), a.temporal_ensemble)
+    srv = ActServer(a.ckpt.expanduser(), pick_device(a.device), a.temporal_ensemble, a.plugin)
     logging.info("loaded %s", srv.info)
     with listen(a.host, a.port) as lst:
         logging.info("listening on %s:%d", a.host, a.port)

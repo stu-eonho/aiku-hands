@@ -1,0 +1,37 @@
+# E0XX (proposal, eonho): E003 recipe + grasp-state auxiliary head (axis: loss formulation).
+# Hypothesis: predicting "holding an orange" for every chunk step makes the encoder represent gripper-orange
+# alignment and an empty gripper, targeting README §7.1 grasp_pos and the observed "close on air next to the
+# orange, then carry the empty gripper to the plate" failure.
+# Label (📏 cohab_orange parquet, 100 ep): gripper action < 25 and state - action > 10. Holding closes stall at
+# median state 33.0 (gap 27.7), empty closes at 3.0 (gap 0.0); 33.9% positive frames.
+# Only change vs E003: --policy.type=act_grasp (+ plugin path, BCE weight). Same 40k steps, split, seed.
+exp_id: E0XX
+exp_dir: E0XX_act_orange_2cam_b8_c50_grasp
+run_id: act_orange_2cam_b8_val10_c50_grasp
+entrypoint: lerobot-train
+notes: >
+  Identical to E003 (chunk 50 / n_action_steps 25, 40k, eval_split 0.1) except the policy is
+  aiku_hands.policies.act_grasp: ACT + linear head on the decoder output trained with BCE (weight 1.0).
+  Labels are built from the dataset parquet at the first forward (dataset files and split unchanged).
+  Needs aiku_hands importable in the lerobot env (pip install -e . from the repo root).
+args:
+  - --dataset.repo_id=edge-inference/cohab-so101-pick-orange-dataset
+  - --dataset.root=$HOME/datasets/cohab_orange
+  - --dataset.video_backend=pyav
+  - --dataset.eval_split=0.1
+  - --policy.discover_packages_path=aiku_hands.policies.act_grasp
+  - --policy.type=act_grasp
+  - --policy.grasp_loss_weight=1.0
+  - --policy.chunk_size=50
+  - --policy.n_action_steps=25
+  - --policy.device=mps
+  - --policy.push_to_hub=false
+  - --batch_size=8
+  - --num_workers=8
+  - --steps=40000
+  - --log_freq=500
+  - --save_freq=10000
+  - --eval_steps=5000
+  - --trackio.enable=false
+  - --output_dir=runs/act_orange_2cam_b8_val10_c50_grasp
+  - --job_name=act_orange_2cam_b8_val10_c50_grasp
